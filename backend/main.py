@@ -58,6 +58,17 @@ from api.api import api_router  # noqa: E402
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
 
+@app.get("/")
+async def root_index():
+    return {
+        "status": "online",
+        "service": "SentinelAI 2.0 Autonomous AI SOC Engine",
+        "health": "/health",
+        "docs": "/docs",
+        "api_v1": settings.API_V1_STR,
+    }
+
+
 @app.get("/health")
 async def health_check():
     return {"status": "ok", "project": settings.PROJECT_NAME}
