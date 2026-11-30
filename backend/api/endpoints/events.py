@@ -275,11 +275,12 @@ async def unblock_ip_endpoint(
 
 class ChatMessage(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
+    history: List[Dict[str, Any]] = Field(default_factory=list)
 
 @router.post("/chat")
 async def chat_endpoint(chat_in: ChatMessage):
     from core.agent import chat_with_soc
-    response = await chat_with_soc(chat_in.message)
+    response = await chat_with_soc(chat_in.message, chat_in.history)
     return {"response": response}
 
 

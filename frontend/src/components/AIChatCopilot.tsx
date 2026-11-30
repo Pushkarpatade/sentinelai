@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import axios from 'axios';
-import { BrainCircuit, Send, X, Bot, User } from 'lucide-react';
+import { BrainCircuit, Send, X, Bot, User, Copy, Check, RotateCcw, Sparkles } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
 import { API_BASE } from '../config';
@@ -8,6 +8,7 @@ import { API_BASE } from '../config';
 interface Message {
   role: 'ai' | 'user';
   text: string;
+  time?: string;
 }
 
 interface AIChatCopilotProps {
@@ -16,15 +17,22 @@ interface AIChatCopilotProps {
   onClose: () => void;
 }
 
+const getCurrentTime = () => {
+  const d = new Date();
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+};
+
+const INITIAL_GREETING: Message = {
+  role: 'ai',
+  text: "Hi there! 👋 I am **SentinelAI**, your Autonomous SOC Copilot.\n\nI'm actively monitoring live telemetry from **Suricata NIDS** (network sensors) and **Wazuh EDR** (endpoint agent). How can I assist your security operations today?\n\nYou can ask me anything, such as:\n- 🚨 *\"What are the latest threats detected?\"*\n- 🔍 *\"Explain the brute force attack\"*\n- 🛡️ *\"How do I quarantine an attacker IP?\"*\n- 📋 *\"Show me containment playbooks\"*",
+  time: getCurrentTime()
+};
+
 export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, onClose }) => {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: 'ai',
-      text: "Hello Analyst! 👋 I am your **SentinelAI SOC Copilot**, powered by LangGraph, Groq Qwen-2.5-27B, and Qdrant Cloud. I am actively monitoring live Wazuh & Suricata telemetry.\n\nHow can I assist your investigation today?"
-    }
-  ]);
+  const [messages, setMessages] = useState<Message[]>([INITIAL_GREETING]);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -33,35 +41,90 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
     }
   }, [messages, isOpen]);
 
-  const handleSend = async (messageText?: string) => {
-    const textToSend = messageText || input;
-    if (!textToSend.trim() || isTyping) return;
+  // Smooth typewriter streaming animation for human-friendly feel
+  const streamAiResponse = async (fullText: string) => {
+    const timeStr = getCurrentTime();
+    
+    // For very short greetings (< 120 chars), display immediately
+    if (fullText.length < 120) {
+      setMessages(prev => [...prev, { role: 'ai', text: fullText, time: timeStr }]);
+      return;
+    }
 
-    const userMsg: Message = { role: 'user', text: textToSend };
-    setMessages(prev => [...prev, userMsg]);
+    // Otherwise progressively reveal chunks for a snappy, human-like typing effect
+    setMessages(prev => [...prev, { role: 'ai', text: '', time: timeStr }]);
+    
+    let current = '';
+    const chunkSize = fullText.length > 500 ? 8 : 4;
+    for (let i = 0; i < fullText.length; i += chunkSize) {
+      current += fullText.slice(i, i + chunkSize);
+      setMessages(prev => {
+        const copy = [...prev];
+        const lastIdx = copy.length - 1;
+        if (lastIdx >= 0 && copy[lastIdx].role === 'ai') {
+          copy[lastIdx] = { ...copy[lastIdx], text: current };
+        }
+        return copy;
+      });
+      await new Promise(r => setTimeout(r, 10));
+    }
+  };
+
+  const handleSend = async (messageText?: string) => {
+    const textToSend = (messageText || input).trim();
+    if (!textToSend || isTyping) return;
+
+    const userMsg: Message = { role: 'user', text: textToSend, time: getCurrentTime() };
+    const updatedMessages = [...messages, userMsg];
+    setMessages(updatedMessages);
     if (!messageText) setInput('');
     setIsTyping(true);
 
     try {
-      const res = await axios.post(`${API_BASE}/events/chat`, { message: textToSend });
-      const aiReply = res.data.response || "No response received from agent.";
-      setMessages(prev => [...prev, { role: 'ai', text: aiReply }]);
+      // Pass previous 6 messages for context & memory
+      const historyPayload = messages.slice(-6).map(m => ({
+        role: m.role,
+        text: m.text
+      }));
+
+      const res = await axios.post(`${API_BASE}/events/chat`, {
+        message: textToSend,
+        history: historyPayload
+      });
+
+      const aiReply = res.data.response || "I didn't receive an answer from the agent. Please try again.";
+      await streamAiResponse(aiReply);
     } catch (err) {
       console.error(err);
-      setMessages(prev => [...prev, { 
-        role: 'ai', 
-        text: "⚠️ *Error connecting to SOC AI Copilot service. Please ensure the backend server is running on port 8000.*" 
-      }]);
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'ai',
+          text: "⚠️ *Error connecting to SentinelAI Copilot service. Please check your network connection and backend status.*",
+          time: getCurrentTime()
+        }
+      ]);
     } finally {
       setIsTyping(false);
     }
   };
 
+  const handleCopy = (text: string, idx: number) => {
+    navigator.clipboard.writeText(text);
+    setCopiedIdx(idx);
+    setTimeout(() => setCopiedIdx(null), 2000);
+  };
+
+  const handleResetChat = () => {
+    setMessages([{ ...INITIAL_GREETING, time: getCurrentTime() }]);
+  };
+
   const quickPrompts = [
-    "What are the latest threats detected?",
-    "Explain the Windows Event 4625 brute force attack",
-    "What is the containment playbook for UDP floods?",
-    "How does Zero-Trust quarantine work?"
+    "👋 Say Hi",
+    "🚨 What are the latest threats?",
+    "🛡️ Who attacked us?",
+    "🔒 How do I quarantine an IP?",
+    "📚 Containment Playbooks"
   ];
 
   return (
@@ -70,7 +133,7 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
       {!isOpen && (
         <button
           onClick={onToggle}
-          className="fixed bottom-6 right-6 z-40 flex items-center gap-2.5 px-4 py-3 rounded-full bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-bold text-xs shadow-2xl shadow-purple-900/40 border border-white/20 transition-all hover:scale-105 cursor-pointer select-none"
+          className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40 flex items-center gap-2.5 px-4 py-3 rounded-full bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-bold text-xs shadow-2xl shadow-purple-900/40 border border-white/20 transition-all hover:scale-105 cursor-pointer select-none"
         >
           <div className="relative">
             <BrainCircuit className="w-4 h-4 text-white" />
@@ -83,12 +146,12 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
 
       {/* Expanded Floating Chat Panel */}
       {isOpen && (
-        <div className="fixed bottom-6 right-6 z-50 w-[440px] max-w-[calc(100vw-2rem)] h-[600px] max-h-[calc(100vh-4rem)] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200">
+        <div className="fixed bottom-3 right-3 left-3 sm:left-auto sm:right-6 sm:bottom-6 z-50 sm:w-[460px] h-[85vh] sm:h-[620px] max-h-[calc(100vh-2rem)] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200 font-sans">
           
           {/* Header */}
           <div className="px-4 py-3 bg-slate-950 text-white flex items-center justify-between shrink-0 select-none">
             <div className="flex items-center gap-2.5">
-              <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-blue-600 to-purple-600 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-600 flex items-center justify-center shadow-sm">
                 <BrainCircuit className="w-4 h-4 text-white" />
               </div>
               <div>
@@ -96,24 +159,37 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
                   SentinelAI SOC Copilot
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 </h3>
-                <p className="text-[10px] text-slate-400 font-mono">Groq Qwen-2.5-27B &bull; Qdrant Cloud</p>
+                <p className="text-[10px] text-slate-400 font-mono flex items-center gap-1">
+                  <Sparkles className="w-2.5 h-2.5 text-purple-400" />
+                  Groq Qwen-2.5-27B &bull; Context Aware
+                </p>
               </div>
             </div>
 
-            <button
-              onClick={onClose}
-              className="p-1 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handleResetChat}
+                className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                title="Restart conversation"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={onClose}
+                className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                title="Close chat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {/* Messages Container */}
-          <div className="flex-1 p-4 overflow-y-auto space-y-3.5 bg-slate-50/50 text-xs">
+          <div className="flex-1 p-3.5 sm:p-4 overflow-y-auto space-y-3.5 bg-slate-50/60 text-xs">
             {messages.map((m, idx) => (
               <div
                 key={idx}
-                className={`flex gap-2.5 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                className={`flex gap-2.5 group ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 {m.role === 'ai' && (
                   <div className="w-6 h-6 rounded-md bg-purple-100 text-purple-700 flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
@@ -121,14 +197,39 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
                   </div>
                 )}
                 
-                <div
-                  className={`max-w-[85%] rounded-xl px-3.5 py-2.5 leading-relaxed prose prose-sm ${
-                    m.role === 'user'
-                      ? 'bg-blue-600 text-white rounded-tr-none font-medium'
-                      : 'bg-white text-slate-800 border border-slate-200 shadow-sm rounded-tl-none font-sans'
-                  }`}
-                >
-                  <ReactMarkdown>{m.text}</ReactMarkdown>
+                <div className={`relative max-w-[85%] ${m.role === 'user' ? 'items-end' : 'items-start'} flex flex-col`}>
+                  <div
+                    className={`rounded-2xl px-3.5 py-2.5 leading-relaxed prose prose-sm ${
+                      m.role === 'user'
+                        ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-tr-none font-medium shadow-sm'
+                        : 'bg-white text-slate-800 border border-slate-200 shadow-sm rounded-tl-none font-sans'
+                    }`}
+                  >
+                    <ReactMarkdown>{m.text}</ReactMarkdown>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 mt-1 px-1 text-[10px] text-slate-400 font-mono">
+                    {m.time && <span>{m.time}</span>}
+                    {m.role === 'ai' && m.text && (
+                      <button
+                        onClick={() => handleCopy(m.text, idx)}
+                        className="opacity-0 group-hover:opacity-100 transition-opacity hover:text-slate-700 cursor-pointer flex items-center gap-0.5 ml-1"
+                        title="Copy message"
+                      >
+                        {copiedIdx === idx ? (
+                          <>
+                            <Check className="w-2.5 h-2.5 text-emerald-600" />
+                            <span className="text-[9px] text-emerald-600">Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-2.5 h-2.5" />
+                            <span className="text-[9px]">Copy</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {m.role === 'user' && (
@@ -140,9 +241,9 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
             ))}
 
             {isTyping && (
-              <div className="flex items-center gap-2 text-slate-500 font-mono text-[11px] p-2.5 bg-white rounded-lg border border-slate-200 w-fit shadow-sm">
-                <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse" />
-                <span>AI Copilot is reasoning over telemetry...</span>
+              <div className="flex items-center gap-2 text-slate-500 font-mono text-[11px] p-2.5 bg-white rounded-xl border border-slate-200 w-fit shadow-sm animate-pulse">
+                <span className="w-2 h-2 rounded-full bg-purple-500 animate-ping" />
+                <span>SentinelAI is analyzing telemetry...</span>
               </div>
             )}
             <div ref={messagesEndRef} />
@@ -153,8 +254,8 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
             {quickPrompts.map((p, idx) => (
               <button
                 key={idx}
-                onClick={() => handleSend(p)}
-                className="whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
+                onClick={() => handleSend(p.replace(/^[^\w]+/, '').trim())}
+                className="whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 border border-transparent text-slate-600 transition-all cursor-pointer"
               >
                 {p}
               </button>
@@ -174,12 +275,13 @@ export const AIChatCopilot: React.FC<AIChatCopilotProps> = ({ isOpen, onToggle, 
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask SentinelAI Copilot anything about live threats..."
-              className="flex-1 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:bg-white font-mono"
+              className="flex-1 text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:bg-white font-mono transition-all"
             />
             <button
               type="submit"
               disabled={!input.trim() || isTyping}
-              className="p-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+              className="p-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+              title="Send message (Enter)"
             >
               <Send className="w-3.5 h-3.5" />
             </button>

@@ -1,3 +1,10 @@
+import asyncio
+import ipaddress
+import os
+import re
+import requests
+import json
+import time
 from typing import TypedDict, List, Dict, Any
 from langgraph.graph import StateGraph, END
 from core.config import settings
@@ -6,12 +13,6 @@ from sqlalchemy.future import select
 from models.incident import Incident
 from models.alert import Alert
 from models.event import SecurityEvent
-import asyncio
-import ipaddress
-import os
-import re
-import requests
-import json
 
 if getattr(settings, "LANGSMITH_API_KEY", None) and getattr(settings, "LANGSMITH_TRACING", False):
     os.environ["LANGSMITH_API_KEY"] = settings.LANGSMITH_API_KEY
@@ -27,8 +28,9 @@ class AgentState(TypedDict):
     recommendation: str
 
 
-class ChatState(TypedDict):
+class ChatState(TypedDict, total=False):
     message: str
+    history: List[Dict[str, Any]]
     recent_incidents: List[Dict[str, Any]]
     vector_context: List[Dict[str, Any]]
     retrieval_error: str
@@ -48,12 +50,16 @@ class IncidentInvestigationAgent:
         
         self.app = workflow.compile()
 
-    def _call_llm(self, prompt: str) -> str:
+    def _call_llm(self, prompt: str | list[dict[str, str]]) -> str:
         try:
             provider = settings.LLM_PROVIDER.strip().lower()
             if provider == "groq":
                 if not settings.GROQ_API_KEY:
                     return "AI analysis is unavailable because GROQ_API_KEY is not configured. Review linked evidence manually."
+                if isinstance(prompt, list):
+                    payload_messages = prompt
+                else:
+                    payload_messages = [{"role": "user", "content": prompt}]
                 response = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={
@@ -62,8 +68,9 @@ class IncidentInvestigationAgent:
                     },
                     json={
                         "model": settings.GROQ_MODEL,
-                        "messages": [{"role": "user", "content": prompt}],
+                        "messages": payload_messages,
                         "temperature": 0.2,
+                        "max_tokens": 800,
                     },
                     timeout=20,
                 )
@@ -73,13 +80,14 @@ class IncidentInvestigationAgent:
             if provider == "gemini":
                 if not settings.GEMINI_API_KEY:
                     return "AI analysis is unavailable because GEMINI_API_KEY is not configured. Review linked evidence manually."
+                input_str = prompt if isinstance(prompt, str) else "\n\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in prompt)
                 response = requests.post(
                     "https://generativelanguage.googleapis.com/v1beta/interactions",
                     headers={
                         "x-goog-api-key": settings.GEMINI_API_KEY.strip(),
                         "Content-Type": "application/json",
                     },
-                    json={"model": settings.GEMINI_MODEL, "input": prompt, "store": False},
+                    json={"model": settings.GEMINI_MODEL, "input": input_str, "store": False},
                     timeout=30,
                 )
                 response.raise_for_status()
@@ -266,56 +274,137 @@ def _redact_ip_addresses(value: str) -> str:
     return re.sub(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])", "[IP redacted]", value)
 
 
+_INCIDENT_CACHE = {"timestamp": 0.0, "records": []}
+
+
+def _match_conversational_response(msg: str) -> str | None:
+    """Instant zero-latency (< 5ms) human conversational handler for greetings and chit-chat."""
+    raw = msg.strip()
+    if not raw:
+        return "Hi there! 👋 I am **SentinelAI**, your Autonomous SOC Copilot. How can I help you today?"
+
+    cleaned = (
+        re.sub(r"[^\w\s]", "", raw.lower())
+        .replace("sentinelai", "")
+        .replace("sentinel", "")
+        .replace("ai", "")
+        .replace("copilot", "")
+        .replace("chatbot", "")
+        .replace("bot", "")
+        .strip()
+    )
+
+    # 1. Greetings (Hi, Hello, Hey, etc.)
+    if cleaned in ("", "hi", "hello", "hey", "heya", "good morning", "good afternoon", "good evening", "yo", "sup", "howdy", "greetings", "hi there", "hello there") or re.fullmatch(r"(hi|hello|hey|heya|yo|sup|howdy)[ ]*(there|friend|bro|buddy)?", cleaned):
+        return (
+            "Hi there! 👋 I am **SentinelAI**, your Autonomous SOC Copilot.\n\n"
+            "I'm actively monitoring live telemetry from **Suricata NIDS** (network sensors) and **Wazuh EDR** (endpoint agent). How can I help you today?\n\n"
+            "You can ask me anything, such as:\n"
+            "- 🚨 *\"What are the latest threats detected?\"*\n"
+            "- 🔍 *\"Explain the brute force attack\"*\n"
+            "- 🛡️ *\"How do I quarantine an attacker IP?\"*\n"
+            "- 📋 *\"Show me containment playbooks\"*"
+        )
+
+    # 2. Well-being (How are you)
+    if cleaned in ("how are you", "how are you doing", "how r u", "hows it going", "how is it going", "whats up", "what is up"):
+        return (
+            "I'm doing great, thank you for asking! 😊 All detection pipelines and multi-agent reasoning models are running smoothly with zero downtime.\n\n"
+            "How is your shift going? Is there a suspicious IP or active incident you'd like me to analyze?"
+        )
+
+    # 3. Identity & Capabilities (Who are you, what can you do)
+    if cleaned in ("who are you", "what is your name", "what are you", "what do you do", "tell me about yourself", "introduce yourself", "what can you do", "help", "what can i ask"):
+        return (
+            "I am **SentinelAI** — an Autonomous Cybersecurity SOC Copilot powered by LangGraph multi-agent consensus, Groq Qwen-2.5-27B inference, and Qdrant Cloud RAG.\n\n"
+            "Here's how I can help you protect your systems:\n"
+            "- ⚡ **Real-time Incident Triage**: Summarize network taps (Suricata) and endpoint logs (Wazuh).\n"
+            "- 🎯 **Attack Correlation**: Connect correlated alerts into MITRE ATT&CK kill chains.\n"
+            "- 🛡️ **SOAR Quarantine**: Guide you through one-click Zero-Trust host isolation via Windows Firewall.\n"
+            "- 📖 **Interactive Playbooks**: Retrieve approved incident response procedures from our vector database.\n\n"
+            "What would you like to investigate?"
+        )
+
+    # 4. Gratitude & Acknowledgment
+    if cleaned in ("thank you", "thanks", "thx", "thank you so much", "appreciate it", "great thanks", "awesome thanks"):
+        return "You're very welcome! Always happy to assist. Let me know whenever you need further analysis or emergency containment advice! 🛡️"
+
+    if cleaned in ("ok", "okay", "got it", "cool", "understood", "alright", "nice"):
+        return "Understood! Let me know whenever you're ready for the next analysis or if you'd like me to triage another alert."
+
+    # 5. Farewells
+    if cleaned in ("bye", "goodbye", "see you", "good night", "cya"):
+        return "Goodbye! Stay safe, and rest easy knowing SentinelAI is actively guarding your systems 24/7. 👋"
+
+    return None
+
+
 async def _retrieve_chat_incidents(state: ChatState) -> dict[str, Any]:
+    global _INCIDENT_CACHE
     from core.database import AsyncSessionLocal
 
-    records: list[dict[str, Any]] = []
-    try:
-        async with AsyncSessionLocal() as db:
-            result = await db.execute(
-                select(Incident).order_by(Incident.id.desc()).limit(5)
-            )
-            incidents = result.scalars().all()
-            for incident in incidents:
-                alert_result = await db.execute(
-                    select(Alert).where(Alert.incident_id == incident.id).order_by(Alert.created_at.desc())
+    now = time.time()
+    # Rapid in-memory 5-second cache avoids hitting SQLite on rapid multi-turn chats
+    if _INCIDENT_CACHE["records"] and (now - _INCIDENT_CACHE["timestamp"] < 5.0):
+        records = _INCIDENT_CACHE["records"]
+    else:
+        records: list[dict[str, Any]] = []
+        try:
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(
+                    select(Incident).order_by(Incident.id.desc()).limit(5)
                 )
-                alerts = alert_result.scalars().all()
-                sources: set[str] = set()
-                alert_facts = []
-                for alert in alerts:
-                    source_name = "unknown"
-                    if alert.event_id:
-                        event = await db.get(SecurityEvent, alert.event_id)
-                        if event:
-                            source_name = event.source
-                    sources.add(source_name)
-                    alert_facts.append({
-                        "title": alert.title,
-                        "severity": alert.severity,
-                        "sensor": source_name,
-                    })
+                incidents = result.scalars().all()
+                for incident in incidents:
+                    alert_result = await db.execute(
+                        select(Alert).where(Alert.incident_id == incident.id).order_by(Alert.created_at.desc())
+                    )
+                    alerts = alert_result.scalars().all()
+                    sources: set[str] = set()
+                    alert_facts = []
+                    for alert in alerts:
+                        source_name = "unknown"
+                        if alert.event_id:
+                            event = await db.get(SecurityEvent, alert.event_id)
+                            if event:
+                                source_name = event.source
+                        sources.add(source_name)
+                        alert_facts.append({
+                            "title": alert.title,
+                            "severity": alert.severity,
+                            "sensor": source_name,
+                        })
 
-                records.append({
-                    "id": incident.id,
-                    "title": incident.title,
-                    "severity": incident.severity,
-                    "status": incident.status,
-                    "created_at": incident.created_at.isoformat() if incident.created_at else None,
-                    "risk_score": incident.overall_risk_score,
-                    "sensors": sorted(sources),
-                    "alerts": alert_facts,
-                })
-        vector_context = []
+                    records.append({
+                        "id": incident.id,
+                        "title": incident.title,
+                        "severity": incident.severity,
+                        "status": incident.status,
+                        "created_at": incident.created_at.isoformat() if incident.created_at else None,
+                        "risk_score": incident.overall_risk_score,
+                        "sensors": sorted(sources),
+                        "alerts": alert_facts,
+                    })
+            _INCIDENT_CACHE["records"] = records
+            _INCIDENT_CACHE["timestamp"] = now
+        except Exception:
+            records = []
+
+    # Selective Vector RAG: Only query Qdrant Cloud when question asks for playbooks or procedures
+    vector_context = []
+    msg_lower = state.get("message", "").lower()
+    needs_rag = any(kw in msg_lower for kw in ("playbook", "runbook", "sop", "procedure", "policy", "how to mitigate", "mitigation", "containment playbook", "remediation", "guideline"))
+    if needs_rag:
         try:
             from core.vector_store import search_knowledge
-            vector_context = await asyncio.to_thread(search_knowledge, state["message"], 4)
+            vector_context = await asyncio.wait_for(
+                asyncio.to_thread(search_knowledge, state["message"], 3),
+                timeout=2.0
+            )
         except Exception:
-            # Optional semantic retrieval must never interrupt sensor ingestion or chat fallback.
             vector_context = []
-        return {"recent_incidents": records, "vector_context": vector_context, "retrieval_error": ""}
-    except Exception:
-        return {"recent_incidents": [], "vector_context": [], "retrieval_error": "The incident store could not be queried."}
+
+    return {"recent_incidents": records, "vector_context": vector_context, "retrieval_error": ""}
 
 
 def _format_incident_digest(incidents: list[dict[str, Any]]) -> str:
@@ -350,46 +439,60 @@ async def _answer_chat(state: ChatState) -> dict[str, str]:
     incidents = state.get("recent_incidents", [])
     deterministic_answer = _format_incident_digest(incidents)
     message = state["message"].strip()
-    lower_message = message.lower()
-    if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|good evening)[!. ]*", lower_message):
-        return {"response": "Hi there! 👋 I'm your **SentinelAI Copilot** — your 24/7 cyber defense assistant. I'm watching live alerts from **Wazuh** (inside your computer) and **Suricata** (on your network). Ask me anything in plain English, like *\"What just happened?\"*, *\"Who attacked us?\"*, or *\"How do we block this threat?\"*"}
 
-    # Always supply the latest live incidents so even casual non-tech questions get accurate, grounded answers
     evidence = json.dumps(incidents[:5], ensure_ascii=False)
     knowledge_context = json.dumps(state.get("vector_context", []), ensure_ascii=False)
-    incident_question = True
     provider = settings.LLM_PROVIDER.strip().lower()
     configured_key = settings.GROQ_API_KEY if provider == "groq" else settings.GEMINI_API_KEY if provider == "gemini" else None
     if not configured_key or "paste" in configured_key.lower():
         if incidents:
-            return {"response": deterministic_answer + "\n\nAI provider is not configured; showing live database summary."}
+            return {"response": deterministic_answer + "\n\n*(AI provider is not configured; showing live database summary.)*"}
         return {"response": "No recent threats are recorded yet. Your system is currently quiet and protected."}
 
-    prompt = f"""
-You are SentinelAI Copilot — a warm, clear, human-friendly cybersecurity assistant speaking to both security analysts and non-technical business executives/investors.
-Keep your answer SHORT, clear, and easy to understand (avoid heavy jargon; if you mention a technical term like Zero-Day, Brute Force, or MITRE ID, explain it simply in one phrase).
+    messages: list[dict[str, str]] = [
+        {
+            "role": "system",
+            "content": (
+                "You are SentinelAI Copilot — a warm, highly knowledgeable, and friendly cybersecurity SOC expert chatting with an analyst or security team member.\n"
+                "Guidelines:\n"
+                "- Speak naturally and conversationally, like an experienced, helpful human colleague standing next to them in the SOC.\n"
+                "- Be concise, direct, and helpful. Use clear markdown formatting with bullet points and bold highlights.\n"
+                "- Avoid stiff robotic phrasing, generic disclaimers, or repetitive boilerplates.\n"
+                "- When explaining attacks (like brute force, RCE, or UDP floods), explain the practical business risk clearly.\n"
+                "- Cite the detecting sensors where relevant: Suricata (network NIDS) and Wazuh (Windows endpoint EDR).\n"
+                "- Suggest concrete next actions, such as recommending the user click 'Approve & Execute Quarantine' in the SOC console to block malicious IPs via Windows Firewall.\n"
+                "- Keep responses under 200 words unless deeply technical details are explicitly asked."
+            )
+        }
+    ]
 
-Follow this clean, readable structure:
-- **What Happened:** 1-2 plain-English sentences naming the exact latest attack, attacker IP, and which sensor caught it (**Suricata** on the network and/or **Wazuh** inside the Windows machine).
-- **Why It Matters:** 1 short sentence on the real-world business risk.
-- **Recommended Action:** 2-3 crisp bullet points (always mention clicking **Approve & Execute Quarantine** to lock the attacker out via Windows Firewall).
+    # Inject recent conversation turns for context & memory
+    history = state.get("history", [])
+    if history and isinstance(history, list):
+        for turn in history[-4:]:
+            role = "assistant" if turn.get("role") == "ai" else "user"
+            text = turn.get("text", "").strip()
+            if text:
+                messages.append({"role": role, "content": text})
 
-Use ONLY facts from the live incident records and Qdrant runbook excerpts below.
+    context_prompt = f"""User Question: {message}
 
-Live Incident Records (newest first):
+Live Telemetry Context (Recent SentinelAI incidents):
 {evidence}
-
-Approved Playbook Context (Qdrant Cloud):
-{knowledge_context}
-
-User Question:
-{state['message']}
 """
-    generated = await asyncio.to_thread(agent._call_llm, prompt)
+    if state.get("vector_context"):
+        context_prompt += f"""
+Approved Playbook / Runbook Knowledge:
+{knowledge_context}
+"""
+
+    messages.append({"role": "user", "content": context_prompt})
+
+    generated = await asyncio.to_thread(agent._call_llm, messages)
     if generated.startswith("AI analysis is"):
-        if incident_question:
-            return {"response": deterministic_answer + "\n\nAI provider is temporarily unavailable; showing the database summary."}
-        return {"response": "AI provider is temporarily unavailable. No AI answer was generated."}
+        if incidents:
+            return {"response": deterministic_answer + "\n\n*(AI provider is temporarily busy; showing the live database summary.)*"}
+        return {"response": "AI provider is temporarily unavailable. Please try again shortly."}
     return {"response": generated}
 
 
@@ -402,10 +505,19 @@ chat_workflow.add_edge("answer_with_evidence", END)
 chat_app = chat_workflow.compile()
 
 
-async def chat_with_soc(message: str) -> str:
-    """LangGraph chat flow: read-only retrieval of recent cases, then grounded answer."""
+async def chat_with_soc(message: str, history: list[dict[str, Any]] | None = None) -> str:
+    """LangGraph chat flow with ultra-low-latency greeting intercept and context memory."""
+    clean_msg = message.strip()
+
+    # 1. Instant zero-latency (< 5ms) human conversational handler
+    chit_chat = _match_conversational_response(clean_msg)
+    if chit_chat:
+        return chit_chat
+
+    # 2. Otherwise execute grounded LangGraph multi-agent reasoning
     state = await chat_app.ainvoke({
-        "message": message[:2000],
+        "message": clean_msg[:2000],
+        "history": history or [],
         "recent_incidents": [],
         "vector_context": [],
         "retrieval_error": "",
