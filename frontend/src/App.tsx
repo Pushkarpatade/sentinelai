@@ -227,32 +227,76 @@ export default function App() {
     }
 
     try {
-      showNotification('Simulating Ingestion Wave', 'Shipping live telemetry to backend...', 'alert');
-      const payload = {
-        timestamp: new Date().toISOString(),
-        rule: {
-          id: '60155',
-          level: 12,
-          description: 'Multiple Windows logon failures (Brute Force T1110) targeting Administrator on DESKTOP-AG44JE8',
-          groups: ['windows', 'authentication_failed', 'brute_force'],
-          mitre: { id: ['T1110.001'], tactic: ['Credential Access'] },
-        },
-        agent: { id: '001', name: 'DESKTOP-AG44JE8', ip: '10.16.223.78' },
-        manager: { name: 'wazuh-manager-master-0' },
-        data: {
-          srcip: '194.26.29.112',
-          dstip: '10.16.223.78',
-          srcuser: 'Administrator',
-          win: { system: { eventID: '4625', channel: 'Security', computer: 'DESKTOP-AG44JE8' } },
-        },
-      };
+      // Rotate between Suricata NIDS UDP Flood, Suricata Zero-Day Anomaly, and Wazuh EDR Brute Force
+      const simIndex = Math.floor(Math.random() * 3);
+      const testIps = ['198.51.100.44', '203.0.113.89', '192.168.234.152', '185.220.101.5'];
+      const randomSrcIp = testIps[Math.floor(Math.random() * testIps.length)];
 
-      await axios.post(`${API_BASE}/sensors/wazuh`, payload, {
-        headers: { 'X-API-Key': '11f304a565ba04dcdb62690e6a54cfed4879b453d99b2c1b' },
-      });
+      if (simIndex === 0) {
+        // Live Suricata Volumetric UDP Flood (T1498)
+        showNotification('Suricata NIDS Triggered', `Inbound UDP Flood (50,000 pkts/s) detected from ${randomSrcIp}`, 'alert');
+        const suricataPayload = {
+          timestamp: new Date().toISOString(),
+          event_type: 'alert',
+          src_ip: randomSrcIp,
+          dest_ip: '192.168.234.1',
+          proto: 'UDP',
+          alert: {
+            action: 'allowed',
+            gid: 1,
+            signature_id: 2002911,
+            rev: 5,
+            signature: 'ET DOS Volumetric UDP Flood Inbound',
+            category: 'Denial of Service',
+            severity: 1,
+          },
+        };
+        await axios.post(`${API_BASE}/sensors/suricata`, suricataPayload, {
+          headers: { 'X-API-Key': '651333848a100bc56132236878c66e76b5395d4c92d03b37' },
+        });
+      } else if (simIndex === 1) {
+        // Live Suricata Zero-Day RCE Exploit (T1203)
+        showNotification('Suricata Zero-Day Detected', `Unclassified memory corruption payload from ${randomSrcIp}`, 'alert');
+        const zeroDayPayload = {
+          source: 'suricata',
+          event_type: 'zero_day_rce_unclassified_payload',
+          source_ip: randomSrcIp,
+          destination_ip: '192.168.234.1',
+          raw_data: {
+            alert: {
+              signature: 'Zero-Day Memory Corruption & RCE Anomaly (Unseen Payload)',
+              severity: 1,
+            },
+          },
+        };
+        await axios.post(`${API_BASE}/events/ingest`, zeroDayPayload);
+      } else {
+        // Live Wazuh Windows Brute Force (T1110.001)
+        showNotification('Wazuh EDR Alert', `Multiple Event 4625 failed logons from ${randomSrcIp}`, 'alert');
+        const wazuhPayload = {
+          timestamp: new Date().toISOString(),
+          rule: {
+            id: '60155',
+            level: 12,
+            description: 'Multiple Windows logon failures (Brute Force T1110) targeting Administrator on DESKTOP-AG44JE8',
+            groups: ['windows', 'authentication_failed', 'brute_force'],
+            mitre: { id: ['T1110.001'], tactic: ['Credential Access'] },
+          },
+          agent: { id: '001', name: 'DESKTOP-AG44JE8', ip: '10.16.223.78' },
+          manager: { name: 'wazuh-manager-master-0' },
+          data: {
+            srcip: randomSrcIp,
+            dstip: '10.16.223.78',
+            srcuser: 'Administrator',
+            win: { system: { eventID: '4625', channel: 'Security', computer: 'DESKTOP-AG44JE8' } },
+          },
+        };
+        await axios.post(`${API_BASE}/sensors/wazuh`, wazuhPayload, {
+          headers: { 'X-API-Key': '11f304a565ba04dcdb62690e6a54cfed4879b453d99b2c1b' },
+        });
+      }
 
       await fetchIncidents(false);
-      showNotification('Telemetry Ingested', 'New critical brute-force incident created and queued.', 'success');
     } catch (e) {
       console.error(e);
     }
