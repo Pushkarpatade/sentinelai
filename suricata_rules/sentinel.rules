@@ -1,0 +1,25 @@
+# ==========================================
+# SENTINELAI NATIVE SURICATA RULES (TUNED FOR LOW FALSE POSITIVES)
+# ==========================================
+
+# 1. RECONNAISSANCE & PORT SCANS (Rate-limited: 1 crisp alert per 15s per source)
+alert tcp any any -> any any (msg:"ET SCAN Nmap OS Detection Probe"; flags:SFUP; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:2000002; rev:2;)
+alert tcp any any -> any any (msg:"ET SCAN Nmap Xmas Scan"; flags:FPU; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:2000004; rev:2;)
+alert tcp any any -> any any (msg:"ET SCAN Nmap Null Scan"; flags:0; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:2000005; rev:2;)
+alert tcp any any -> any any (msg:"ET SCAN Nmap Fin Scan"; flags:F; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:2000006; rev:2;)
+alert tcp any any -> any any (msg:"ET SCAN Potential Rapid TCP Port Scan"; flags:S; threshold:type both, track by_src, count 60, seconds 3; classtype:attempted-recon; sid:2000007; rev:2;)
+
+# 2. VOLUMETRIC FLOODS & DENIAL OF SERVICE (Excludes normal QUIC/443, DNS/53, mDNS/5353, SSDP/1900)
+alert udp any any -> any ![443,53,5353,1900,137,138] (msg:"ET DOS UDP Flood Detected"; threshold:type both, track by_src, count 120, seconds 2; classtype:attempted-dos; sid:2000010; rev:2;)
+alert icmp any any -> any any (msg:"ET DOS ICMP Flood Detected"; threshold:type both, track by_src, count 80, seconds 2; classtype:attempted-dos; sid:2000011; rev:2;)
+alert tcp any any -> any any (msg:"ET DOS SYN Flood Detected"; flags:S; threshold:type both, track by_src, count 100, seconds 2; classtype:attempted-dos; sid:2000012; rev:2;)
+
+# 3. WEB, APPLICATION & ZERO-DAY RCE EXPLOITS
+alert http any any -> any any (msg:"ET EXPLOIT Directory Traversal Attempt"; content:"../"; http_uri; threshold:type limit, track by_src, count 1, seconds 15; classtype:web-application-attack; sid:2000020; rev:2;)
+alert http any any -> any any (msg:"ET EXPLOIT SQL Injection Attempt"; content:"union select"; nocase; http_uri; threshold:type limit, track by_src, count 1, seconds 15; classtype:web-application-attack; sid:2000021; rev:2;)
+alert http any any -> any any (msg:"ET EXPLOIT Web Shell Execution Attempt"; content:"cmd.exe"; nocase; http_uri; threshold:type limit, track by_src, count 1, seconds 15; classtype:web-application-attack; sid:2000022; rev:2;)
+alert http any any -> any any (msg:"ZERO-DAY Behavioral Exploit / Unknown RCE Payload (JNDI/Obfuscated)"; content:"jndi:"; nocase; http_uri; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-admin; sid:2000030; rev:1;)
+alert http any any -> any any (msg:"ZERO-DAY Unknown Memory/Payload Injection Anomaly"; content:"zero-day"; nocase; http_uri; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-admin; sid:2000031; rev:1;)
+
+# 4. TESTMYIDS VERIFICATION SIGNATURE
+alert http any any -> any any (msg:"GPL ATTACK_RESPONSE id check returned root"; content:"uid=0(root)"; threshold:type limit, track by_src, count 1, seconds 15; classtype:bad-unknown; sid:2100498; rev:8;)

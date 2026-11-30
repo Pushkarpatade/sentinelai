@@ -1,0 +1,41 @@
+# Environment & Secrets (NEVER COMMIT REAL API KEYS TO GITHUB)
+.env
+backend/.env
+db.env
+*.secrets
+*.env.local
+
+# Python Virtual Environments & Caches
+venv/
+backend/venv/
+__pycache__/
+backend/__pycache__/
+backend/**/__pycache__/
+*.py[cod]
+*$py.class
+*.pytest_cache/
+
+# Node.js & Frontend Build Outputs
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+*.local
+
+# Logs and Offsets
+*.log
+backend/*.log
+logs/
+suricata_logs/*.sentinelai-offset.json
+suricata_logs/*.sentinelai-offset.json.tmp
+
+# Editor & OS Artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Vector Storage Caches
+backend/qdrant_cache/
+backend/.qdrant/
+backend/quarantined_ips.json

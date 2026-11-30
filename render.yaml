@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: sentinelai-backend
+    runtime: python
+    plan: free
+    branch: main
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python run_server.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:///./sentinel.db
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: PROJECT_NAME
+        value: SentinelAI
