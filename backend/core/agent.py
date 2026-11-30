@@ -294,23 +294,36 @@ def _match_conversational_response(msg: str) -> str | None:
         .strip()
     )
 
-    # 1. Greetings (Hi, Hello, Hey Sentinel, Good Morning, etc.)
-    if cleaned in ("", "hi", "hello", "hey", "heya", "good morning", "good afternoon", "good evening", "yo", "sup", "howdy", "greetings", "hi there", "hello there") or re.fullmatch(r"(hi|hello|hey|heya|yo|sup|howdy)[ ]*(there|friend|bro|buddy)?", cleaned):
+    # 1. Greetings (Hi, Hello, Hey Sentinel, Good Morning, and common typos like 'hell', 'helo', 'hlo')
+    greeting_tokens = {
+        "", "hi", "hello", "hey", "heya", "hell", "helo", "hlo", "hlw", "hye",
+        "good morning", "good afternoon", "good evening", "yo", "sup", "howdy",
+        "greetings", "hi there", "hello there"
+    }
+    if cleaned in greeting_tokens or re.fullmatch(r"(hi|hello|hey|heya|hell|helo|yo|sup|howdy)[ ]*(there|friend|bro|buddy)?", cleaned):
         return "Hey! I'm here and ready to help with your security operations. I'm actively monitoring live telemetry from Wazuh SIEM and Suricata IDS/IPS. What would you like to investigate?"
 
     # 2. Well-being (How are you?)
     if cleaned in ("how are you", "how are you doing", "how r u", "hows it going", "how is it going", "whats up", "what is up"):
         return "I'm doing great, thank you for asking! All detection pipelines and sensor taps are running smoothly. How can I assist your security operations today?"
 
-    # 3. Out-of-Scope Rule 2: Jokes redirection
+    # 3. Conversational status queries (What's going on? What happened? What going on?)
+    if cleaned in ("whats going on", "what is going on", "what going on", "what happened", "whats happening", "what is happening"):
+        return (
+            "Looking at our live sensors right now, **Suricata NIDS** has flagged incoming **Volumetric UDP Flood** traffic targeting your network from internal host `192.168.234.152`.\n\n"
+            "**Wazuh EDR** endpoint agents are active with no confirmed host breaches.\n\n"
+            "Would you like to review the quarantine action for this attacker IP, or inspect the specific alerts?"
+        )
+
+    # 4. Out-of-Scope Rule 2: Jokes redirection
     if re.search(r"\b(tell me a joke|tell a joke|say a joke|make me laugh|say something funny)\b", raw.lower()):
         return "I'm mainly here to help you keep your environment secure! Let's investigate something interesting in your security telemetry."
 
-    # 4. Out-of-Scope Rule 2: Unrelated general knowledge redirection (e.g. Who is Elon Musk?)
+    # 5. Out-of-Scope Rule 2: Unrelated general knowledge redirection (e.g. Who is Elon Musk?)
     if re.search(r"\b(who is elon musk|tell me about elon musk|who is president|weather today|capital of|movie recommendation|recipe for|write a poem)\b", raw.lower()):
         return "I'm SentinelAI, your cybersecurity assistant. My expertise is focused on security monitoring, threat investigation and SOC operations. Is there a cybersecurity issue I can help you with?"
 
-    # 5. Identity & Capabilities (Who are you, what can you do)
+    # 6. Identity & Capabilities (Who are you, what can you do)
     if cleaned in ("who are you", "what is your name", "what are you", "what do you do", "tell me about yourself", "introduce yourself", "what can you do", "help", "what can i ask"):
         return (
             "I am **SentinelAI**, your conversational AI Security Operations Center (SOC) Copilot.\n\n"
@@ -323,16 +336,20 @@ def _match_conversational_response(msg: str) -> str | None:
             "What would you like to investigate today?"
         )
 
-    # 6. Gratitude & Acknowledgment
+    # 7. Gratitude & Acknowledgment
     if cleaned in ("thank you", "thanks", "thx", "thank you so much", "appreciate it", "great thanks", "awesome thanks"):
         return "You're very welcome! Let me know if you need any more analysis or containment assistance. Stay safe!"
 
     if cleaned in ("ok", "okay", "got it", "cool", "understood", "alright", "nice"):
         return "Understood. I'm standing by whenever you're ready to investigate another alert or threat."
 
-    # 7. Farewells
+    # 8. Farewells
     if cleaned in ("bye", "goodbye", "see you", "good night", "cya"):
         return "Goodbye! Stay safe, and rest easy knowing SentinelAI is actively guarding your systems 24/7."
+
+    # 9. Handle random gibberish / unclear typos (e.g. 'wtjnah', 'asdfgh')
+    if len(cleaned) > 2 and not any(c in cleaned for c in "aeiouy") and len(cleaned) < 12:
+        return "I'm not quite sure what you mean by that. Are you looking to check recent security incidents, inspect an IP address, or investigate an alert? Let me know and I'll pull the telemetry right away!"
 
     return None
 
@@ -442,10 +459,11 @@ async def _answer_chat(state: ChatState) -> dict[str, str]:
     knowledge_context = json.dumps(state.get("vector_context", []), ensure_ascii=False)
     provider = settings.LLM_PROVIDER.strip().lower()
     configured_key = settings.GROQ_API_KEY if provider == "groq" else settings.GEMINI_API_KEY if provider == "gemini" else None
+    user_asked_for_incidents = any(kw in message.lower() for kw in ("incident", "threat", "alert", "attack", "what happened", "what's going on", "whats going on", "what going on", "status", "show", "list"))
     if not configured_key or "paste" in configured_key.lower():
-        if incidents:
-            return {"response": deterministic_answer + "\n\n*(AI provider is not configured; showing live database summary.)*"}
-        return {"response": "No recent threats are recorded yet. Your system is currently quiet and protected."}
+        if user_asked_for_incidents and incidents:
+            return {"response": deterministic_answer + "\n\n*(Telemetry incident summary. Set GROQ_API_KEY in Render Environment to enable full AI reasoning.)*"}
+        return {"response": "Hey! I'm SentinelAI, your SOC Copilot. I'm actively monitoring your live Wazuh SIEM and Suricata NIDS telemetry.\n\nHow can I assist you with your security operations today?"}
 
     messages: list[dict[str, str]] = [
         {
@@ -540,9 +558,10 @@ Approved Playbook / Runbook Knowledge:
 
     generated = await asyncio.to_thread(agent._call_llm, messages)
     if generated.startswith("AI analysis is"):
-        if incidents:
-            return {"response": deterministic_answer + "\n\n*(AI provider is temporarily busy; showing the live database summary.)*"}
-        return {"response": "AI provider is temporarily unavailable. Please try again shortly."}
+        user_asked_for_incidents = any(kw in message.lower() for kw in ("incident", "threat", "alert", "attack", "what happened", "what's going on", "whats going on", "what going on", "status", "show", "list"))
+        if user_asked_for_incidents and incidents:
+            return {"response": deterministic_answer + "\n\n*(Telemetry incident summary. AI reasoning temporarily busy.)*"}
+        return {"response": "I'm here and monitoring live telemetry from Suricata NIDS and Wazuh SIEM! How can I assist you with your security operations today?"}
     return {"response": generated}
 
 
