@@ -55,7 +55,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
   const riskScore = active?.overall_risk_score ? Math.round(active.overall_risk_score) : 94;
 
   return (
-    <div className="p-6 space-y-5 max-w-7xl mx-auto">
+    <div className="p-4 sm:p-6 space-y-5 max-w-7xl mx-auto">
       
       {/* Header Banner */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-slate-200">

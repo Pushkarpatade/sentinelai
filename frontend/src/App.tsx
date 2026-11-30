@@ -34,6 +34,7 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ title: string; message: string; type: string } | null>(null);
 
   // Configure global axios Authorization header whenever authToken changes
@@ -311,12 +312,14 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen bg-slate-100 font-sans text-slate-800 antialiased overflow-hidden">
-      {/* Left Modern Dark Sidebar */}
+      {/* Left Modern Dark Sidebar (Slide-out drawer on mobile) */}
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         openIncidentsCount={openIncidentsCount}
         onOpenChat={() => setIsChatOpen(true)}
+        isOpen={isMobileMenuOpen}
+        onClose={() => setIsMobileMenuOpen(false)}
       />
 
       {/* Main Content Area */}
@@ -327,6 +330,8 @@ export default function App() {
           isChatOpen={isChatOpen}
           currentUser={currentUser}
           onLogout={handleLogout}
+          onToggleMobileMenu={() => setIsMobileMenuOpen((prev) => !prev)}
+          isMobileMenuOpen={isMobileMenuOpen}
         />
 
         {/* Viewport Content */}
